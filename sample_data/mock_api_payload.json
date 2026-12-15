@@ -1,0 +1,91 @@
+{
+  "pages": [
+    {
+      "page": 1,
+      "next_page": 2,
+      "items": [
+        {
+          "external_id": "API-TX-2026-5001",
+          "customer_id": "CUST-7101",
+          "customer_email": "devops@cloudmetrics.io",
+          "product_sku": "SKU-EDGE-NODE",
+          "category": "CLOUD_HARDWARE",
+          "quantity": 3,
+          "unit_price": "450.00",
+          "currency": "USD",
+          "discount_pct": "5.00",
+          "fx_rate_to_usd": "1.000000",
+          "payment_status": "PAID",
+          "country_code": "US",
+          "event_timestamp": "2026-12-13T10:15:00Z"
+        },
+        {
+          "external_id": "API-TX-2026-5002",
+          "customer_id": "CUST-7102",
+          "customer_email": "procurement@eurotech.de",
+          "product_sku": "SKU-RACK-PSU",
+          "category": "POWER_SYSTEMS",
+          "quantity": 5,
+          "unit_price": "184.00",
+          "currency": "EUR",
+          "discount_pct": "0.00",
+          "fx_rate_to_usd": "0.920000",
+          "payment_status": "CAPTURED",
+          "country_code": "DE",
+          "event_timestamp": "2026-12-13T11:20:00Z"
+        },
+        {
+          "external_id": "API-TX-BAD-DISCOUNT",
+          "customer_id": "CUST-7199",
+          "customer_email": "fraud@test.org",
+          "product_sku": "SKU-RACK-PSU",
+          "category": "POWER_SYSTEMS",
+          "quantity": 1,
+          "unit_price": "184.00",
+          "currency": "USD",
+          "discount_pct": "99.50",
+          "fx_rate_to_usd": "1.000000",
+          "payment_status": "PAID",
+          "country_code": "US",
+          "event_timestamp": "2026-12-13T11:45:00Z"
+        }
+      ]
+    },
+    {
+      "page": 2,
+      "next_page": null,
+      "items": [
+        {
+          "external_id": "API-TX-2026-5001",
+          "customer_id": "CUST-7101",
+          "customer_email": "devops@cloudmetrics.io",
+          "product_sku": "SKU-EDGE-NODE",
+          "category": "CLOUD_HARDWARE",
+          "quantity": 3,
+          "unit_price": "450.00",
+          "currency": "USD",
+          "discount_pct": "10.00",
+          "fx_rate_to_usd": "1.000000",
+          "payment_status": "SETTLED",
+          "country_code": "US",
+          "event_timestamp": "2026-12-13T14:00:00Z"
+        },
+        {
+          "external_id": "API-TX-2026-5003",
+          "customer_id": "CUST-7103",
+          "customer_email": "infra@latamfiber.br",
+          "product_sku": "SKU-OPTIC-SFP",
+          "category": "NETWORKING",
+          "quantity": 12,
+          "unit_price": "292.50",
+          "currency": "BRL",
+          "discount_pct": "0.00",
+          "fx_rate_to_usd": "5.850000",
+          "payment_status": "PAID",
+          "country_code": "BR",
+          "event_timestamp": "2026-12-14T09:30:00Z"
+        }
+      ]
+    }
+  ]
+}

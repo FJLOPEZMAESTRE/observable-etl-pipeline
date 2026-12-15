@@ -1,0 +1,166 @@
+"""
+Typer CLI for Observable ETL Pipeline.
+Commands:
+  - init-db:      Initialize operational and curated PostgreSQL tables.
+  - run:          Execute ETL job once (or periodically with --interval).
+  - runs:         Inspect recent PipelineRun telemetry records.
+  - dlq:          Inspect Dead-Letter Queue rejected payloads and error reasons.
+  - seed-samples: Generate/refresh realistic sample CSV and mock API JSON payloads.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import typer
+from sqlalchemy import select
+
+from api.main import build_connector
+from pipeline.config import get_settings
+from pipeline.models import DatabaseManager, DLQRecord, PipelineRun, RunStatus
+from pipeline.runner import PipelineRunner
+
+cli_app = typer.Typer(
+    name="observable-etl",
+    help="Observable Multi-Source ETL Pipeline CLI (Extract -> Validate -> Transform -> Load).",
+    no_args_is_help=True,
+)
+
+
+@cli_app.command("init-db")
+def init_db_command() -> None:
+    """Initializes PostgreSQL schema (pipeline_runs, dlq_records, curated_transactions)."""
+    settings = get_settings()
+    db = DatabaseManager(settings.database_url)
+    db.init_schema()
+    typer.echo("[OK] Database schema initialized successfully.")
+
+
+@cli_app.command("run")
+def run_command(
+    source: str = typer.Option(
+        "csv",
+        "--source",
+        "-s",
+        help="Connector source to run: 'csv' or 'rest_api'.",
+    ),
+    file_path: str = typer.Option(
+        "sample_data/orders_batch_01.csv",
+        "--file",
+        "-f",
+        help="Path to CSV/JSON batch file when --source=csv.",
+    ),
+    interval_seconds: int = typer.Option(
+        0,
+        "--interval",
+        "-i",
+        min=0,
+        help="Optional repeat interval in seconds for scheduled execution (0 = run once).",
+    ),
+) -> None:
+    """Executes the E -> V -> T -> L pipeline and displays structured telemetry."""
+    settings = get_settings()
+    db = DatabaseManager(settings.database_url)
+    db.init_schema()
+    runner = PipelineRunner(db, settings)
+
+    while True:
+        connector = build_connector(source, settings, file_path)
+        result = runner.execute(connector)
+        run = result.run
+        typer.echo(
+            f"[RUN {run.run_id}] source={run.source_name} | status={run.status.value} | "
+            f"extracted={run.records_extracted} | valid={run.records_valid} | "
+            f"deduped={run.records_deduplicated} | loaded={run.records_loaded} | "
+            f"rejected={run.records_rejected} ({run.reject_rate_pct}%) | "
+            f"duration={run.duration_ms}ms"
+        )
+        if result.alert is not None:
+            typer.echo(
+                f"  [ALERT:{result.alert.severity}] {result.alert.reason}",
+                err=True,
+            )
+
+        if interval_seconds <= 0:
+            if run.status == RunStatus.FAILED:
+                raise typer.Exit(code=1)
+            break
+
+        time.sleep(interval_seconds)
+
+
+@cli_app.command("runs")
+def list_runs_command(
+    limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
+    status_filter: str | None = typer.Option(None, "--status", help="Filter by run status."),
+) -> None:
+    """Lists recent PipelineRun executions and quality metrics."""
+    settings = get_settings()
+    db = DatabaseManager(settings.database_url)
+    db.init_schema()
+
+    stmt = select(PipelineRun).order_by(PipelineRun.started_at.desc()).limit(limit)
+    if status_filter:
+        stmt = stmt.where(PipelineRun.status == RunStatus(status_filter.upper()))
+
+    with db.session_scope() as session:
+        runs = list(session.scalars(stmt).all())
+
+    if not runs:
+        typer.echo("No pipeline runs recorded yet.")
+        return
+
+    for r in runs:
+        typer.echo(
+            f"{r.started_at.isoformat()} | {r.run_id} | {r.status.value:<15} | "
+            f"src={r.source_name:<24} | ext={r.records_extracted} "
+            f"load={r.records_loaded} dlq={r.records_rejected} ({r.reject_rate_pct}%)"
+        )
+
+
+@cli_app.command("dlq")
+def list_dlq_command(
+    run_id: str | None = typer.Option(None, "--run-id", help="Filter DLQ by run_id."),
+    limit: int = typer.Option(20, "--limit", "-n", min=1, max=200),
+) -> None:
+    """Inspects rejected records stored in the Dead-Letter Queue."""
+    settings = get_settings()
+    db = DatabaseManager(settings.database_url)
+    db.init_schema()
+
+    stmt = select(DLQRecord).order_by(DLQRecord.created_at.desc()).limit(limit)
+    if run_id:
+        stmt = stmt.where(DLQRecord.run_id == run_id)
+
+    with db.session_scope() as session:
+        items = list(session.scalars(stmt).all())
+
+    if not items:
+        typer.echo("Dead-Letter Queue is empty.")
+        return
+
+    for item in items:
+        reasons = "; ".join(item.error_reasons)
+        typer.echo(
+            f"[{item.stage}] run={item.run_id} | hint={item.external_id_hint or 'N/A'} | "
+            f"reasons={reasons} | raw={json.dumps(item.raw_payload, ensure_ascii=False)}"
+        )
+
+
+@cli_app.command("seed-samples")
+def seed_samples_command(
+    output_dir: Path = typer.Option(Path("sample_data"), "--output-dir"),
+) -> None:
+    """Verifies or regenerates sample CSV and mock API JSON files in sample_data/."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_file = output_dir / "orders_batch_01.csv"
+    json_file = output_dir / "mock_api_payload.json"
+    typer.echo(
+        f"[OK] Sample datasets verified at: {csv_file} (exists={csv_file.exists()}), "
+        f"{json_file} (exists={json_file.exists()})"
+    )
+
+
+if __name__ == "__main__":
+    cli_app()

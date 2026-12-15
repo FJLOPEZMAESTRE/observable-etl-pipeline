@@ -1,0 +1,49 @@
+name: observable-etl-pipeline
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: observable_etl_db
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-observable_etl}
+      POSTGRES_USER: ${POSTGRES_USER:-etl_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-etl_secure_pwd_2026}
+    ports:
+      - "5433:5432"
+    volumes:
+      - etl_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-etl_admin} -d ${POSTGRES_DB:-observable_etl}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  etl-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: observable_etl_api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app/src
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-etl_admin}:${POSTGRES_PASSWORD:-etl_secure_pwd_2026}@db:5432/${POSTGRES_DB:-observable_etl}
+    volumes:
+      - .:/app
+      - etl_exports:/app/exports
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "python -m cli init-db &&
+             uvicorn api.main:app --host 0.0.0.0 --port 8080 --reload"
+
+volumes:
+  etl_postgres_data:
+  etl_exports:
