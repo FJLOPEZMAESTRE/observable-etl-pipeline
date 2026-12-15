@@ -1,25 +1,40 @@
 """
 Typer CLI for Observable ETL Pipeline.
+Supports both `python -m src.cli <cmd>` and `python -m cli <cmd>`.
+
 Commands:
   - init-db:      Initialize operational and curated PostgreSQL tables.
-  - run:          Execute ETL job once (or periodically with --interval).
+  - run:          Execute on-demand ETL job once (or periodically with --interval).
+  - schedule:     Run dedicated recurring scheduler worker (5-field Cron or fixed interval).
   - runs:         Inspect recent PipelineRun telemetry records.
   - dlq:          Inspect Dead-Letter Queue rejected payloads and error reasons.
-  - seed-samples: Generate/refresh realistic sample CSV and mock API JSON payloads.
+  - seed-samples: Verify sample CSV and mock API JSON payloads.
 """
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
-import typer
-from sqlalchemy import select
+# Ensure `src/` is on sys.path even when invoked as `python -m src.cli` without PYTHONPATH
+_SRC_DIR = str(Path(__file__).resolve().parent)
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
-from api.main import build_connector
-from pipeline.config import get_settings
-from pipeline.models import DatabaseManager, DLQRecord, PipelineRun, RunStatus
-from pipeline.runner import PipelineRunner
+import typer  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+from api.main import build_connector  # noqa: E402
+from pipeline.config import get_settings  # noqa: E402
+from pipeline.models import (  # noqa: E402
+    DatabaseManager,
+    DLQRecord,
+    PipelineRun,
+    RunStatus,
+)
+from pipeline.runner import PipelineRunner  # noqa: E402
+from pipeline.scheduler import PipelineScheduler  # noqa: E402
 
 cli_app = typer.Typer(
     name="observable-etl",
@@ -59,7 +74,7 @@ def run_command(
         help="Optional repeat interval in seconds for scheduled execution (0 = run once).",
     ),
 ) -> None:
-    """Executes the E -> V -> T -> L pipeline and displays structured telemetry."""
+    """Executes an on-demand E -> V -> T -> L pipeline run and prints telemetry."""
     settings = get_settings()
     db = DatabaseManager(settings.database_url)
     db.init_schema()
@@ -88,6 +103,91 @@ def run_command(
             break
 
         time.sleep(interval_seconds)
+
+
+@cli_app.command("schedule")
+def schedule_command(
+    cron_expr: str = typer.Option(
+        "",
+        "--cron",
+        "-c",
+        help="5-field UTC Cron schedule (e.g. '*/15 * * * *'). Overrides SCHEDULE_CRON.",
+    ),
+    interval_seconds: int = typer.Option(
+        0,
+        "--interval",
+        "-i",
+        min=0,
+        help="Fixed interval in seconds without --cron (overrides SCHEDULE_INTERVAL_SECONDS).",
+    ),
+    source: str = typer.Option(
+        "",
+        "--source",
+        "-s",
+        help="Scheduled connector ('rest_api' or 'csv'). Defaults to SCHEDULE_SOURCE.",
+    ),
+    file_path: str = typer.Option(
+        "",
+        "--file",
+        "-f",
+        help="CSV/JSON batch path when source='csv'. Defaults to SCHEDULE_FILE_PATH.",
+    ),
+    run_on_startup: bool = typer.Option(
+        True,
+        "--run-on-startup/--no-run-on-startup",
+        help="Execute an initial ETL pass immediately upon worker startup.",
+    ),
+    max_iterations: int = typer.Option(
+        0,
+        "--max-iterations",
+        min=0,
+        help="Stop automatically after N runs (0 = run indefinitely as daemon).",
+    ),
+) -> None:
+    """Starts the recurring ETL scheduler worker using Cron or fixed-interval cadence."""
+    settings = get_settings()
+    resolved_cron = cron_expr.strip() or settings.schedule_cron.strip()
+    resolved_interval = (
+        interval_seconds
+        if interval_seconds > 0
+        else settings.schedule_interval_seconds
+    )
+    resolved_source = source.strip() or settings.schedule_source
+    resolved_file = file_path.strip() or settings.schedule_file_path
+
+    if (
+        not resolved_cron
+        and resolved_interval <= 0
+        and not settings.schedule_enabled
+    ):
+        typer.echo(
+            "[SCHEDULER IDLE] SCHEDULE_ENABLED=false and no --cron/--interval set. Exiting."
+        )
+        return
+
+    if not resolved_cron and resolved_interval <= 0:
+        resolved_interval = 300  # Safe default 5-minute cadence when SCHEDULE_ENABLED=true
+
+    db = DatabaseManager(settings.database_url)
+    db.init_schema()
+
+    scheduler = PipelineScheduler(
+        db=db,
+        settings=settings,
+        connector_factory=lambda: build_connector(
+            resolved_source, settings, resolved_file
+        ),
+        cron_expr=resolved_cron,
+        interval_seconds=resolved_interval,
+    )
+    if max_iterations == 0:
+        scheduler.install_signal_handlers()
+
+    results = scheduler.run_loop(
+        run_immediately=run_on_startup,
+        max_iterations=max_iterations if max_iterations > 0 else None,
+    )
+    typer.echo(f"[SCHEDULER DONE] Completed {len(results)} scheduled execution(s).")
 
 
 @cli_app.command("runs")
@@ -152,7 +252,7 @@ def list_dlq_command(
 def seed_samples_command(
     output_dir: Path = typer.Option(Path("sample_data"), "--output-dir"),
 ) -> None:
-    """Verifies or regenerates sample CSV and mock API JSON files in sample_data/."""
+    """Verifies sample CSV and mock API JSON files in sample_data/."""
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_file = output_dir / "orders_batch_01.csv"
     json_file = output_dir / "mock_api_payload.json"

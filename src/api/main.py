@@ -1,6 +1,7 @@
 """
 FastAPI Control Plane for Observable ETL Pipeline.
-Exposes health probes, on-demand job triggers, run history telemetry, and DLQ inspection.
+Exposes health probes, on-demand job triggers, run history telemetry, DLQ inspection,
+scheduler status, and aggregated operational metrics.
 """
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +30,7 @@ from pipeline.models import (
     RunStatus,
 )
 from pipeline.runner import PipelineRunner
+from pipeline.scheduler import CronExpression
 
 
 # ------------------------------------------------------------------------------
@@ -40,6 +42,29 @@ class HealthResponse(BaseModel):
     database: str
     curated_transactions_count: int
     total_runs_count: int
+
+
+class SchedulerStatusResponse(BaseModel):
+    enabled: bool
+    mode: Literal["cron", "interval", "disabled"]
+    schedule_cron: str | None
+    schedule_interval_seconds: int
+    target_source: str
+    next_scheduled_run_utc: datetime | None
+
+
+class MetricsSummaryResponse(BaseModel):
+    total_runs: int
+    runs_by_status: dict[str, int]
+    total_records_extracted: int
+    total_records_loaded: int
+    total_records_rejected: int
+    overall_reject_rate_pct: float
+    curated_unique_transactions: int
+    total_dlq_records: int
+    alerts_triggered_count: int
+    latest_run_id: str | None
+    latest_run_status: str | None
 
 
 class TriggerRunRequest(BaseModel):
@@ -129,7 +154,7 @@ def build_connector(
     file_path: str | None = None,
 ) -> BaseConnector:
     if source == "csv":
-        target = Path(file_path or "sample_data/orders_batch_01.csv")
+        target = Path(file_path or settings.schedule_file_path)
         return CsvJsonFileConnector(target)
     if source == "rest_api":
         return RestApiConnector(
@@ -162,12 +187,21 @@ def create_app(
         application.state.db.init_schema()
         scheduler_task: asyncio.Task[None] | None = None
 
-        if resolved_settings.schedule_interval_seconds > 0:
+        if (
+            resolved_settings.schedule_enabled
+            and resolved_settings.schedule_interval_seconds > 0
+            and not resolved_settings.schedule_cron.strip()
+        ):
+
             async def _periodic_worker() -> None:
                 while True:
                     await asyncio.sleep(resolved_settings.schedule_interval_seconds)
                     runner = PipelineRunner(application.state.db, resolved_settings)
-                    connector = build_connector("rest_api", resolved_settings)
+                    connector = build_connector(
+                        resolved_settings.schedule_source,
+                        resolved_settings,
+                        resolved_settings.schedule_file_path,
+                    )
                     await asyncio.to_thread(runner.execute, connector)
 
             scheduler_task = asyncio.create_task(_periodic_worker())
@@ -184,7 +218,7 @@ def create_app(
         title="Observable ETL Pipeline API",
         description=(
             "Control plane for triggering multi-source ETL runs, inspecting PipelineRun "
-            "execution SLAs, and auditing Dead-Letter Queue (DLQ) rejected payloads."
+            "execution SLAs, monitoring Cron/Interval schedules, and auditing DLQ payloads."
         ),
         version="1.0.0",
         lifespan=lifespan,
@@ -198,17 +232,103 @@ def create_app(
     ) -> HealthResponse:
         with db.session_scope() as session:
             session.execute(text("SELECT 1"))
-            curated_count = session.scalar(
-                select(func.count()).select_from(CuratedTransaction)
-            ) or 0
-            runs_count = session.scalar(
-                select(func.count()).select_from(PipelineRun)
-            ) or 0
+            curated_count = (
+                session.scalar(select(func.count()).select_from(CuratedTransaction))
+                or 0
+            )
+            runs_count = (
+                session.scalar(select(func.count()).select_from(PipelineRun)) or 0
+            )
         return HealthResponse(
             status="ok",
             database="connected",
             curated_transactions_count=int(curated_count),
             total_runs_count=int(runs_count),
+        )
+
+    @application.get(
+        "/scheduler/status",
+        response_model=SchedulerStatusResponse,
+        tags=["Observability & Scheduler"],
+    )
+    def scheduler_status(
+        cfg: PipelineSettings = Depends(get_settings_from_request),
+    ) -> SchedulerStatusResponse:
+        cron_raw = cfg.schedule_cron.strip()
+        next_fire: datetime | None = None
+        if cron_raw:
+            mode: Literal["cron", "interval", "disabled"] = "cron"
+            if cfg.schedule_enabled:
+                next_fire = CronExpression.parse(cron_raw).next_fire_after(
+                    datetime.now(UTC)
+                )
+        elif cfg.schedule_interval_seconds > 0:
+            mode = "interval"
+        else:
+            mode = "disabled"
+
+        return SchedulerStatusResponse(
+            enabled=cfg.schedule_enabled and mode != "disabled",
+            mode=mode if cfg.schedule_enabled else "disabled",
+            schedule_cron=cron_raw or None,
+            schedule_interval_seconds=cfg.schedule_interval_seconds,
+            target_source=cfg.schedule_source,
+            next_scheduled_run_utc=next_fire,
+        )
+
+    @application.get(
+        "/metrics/summary",
+        response_model=MetricsSummaryResponse,
+        tags=["Observability & Scheduler"],
+    )
+    def metrics_summary(
+        db: DatabaseManager = Depends(get_db_from_request),
+    ) -> MetricsSummaryResponse:
+        with db.session_scope() as session:
+            all_runs = list(
+                session.scalars(
+                    select(PipelineRun).order_by(PipelineRun.started_at.desc())
+                ).all()
+            )
+            curated_count = (
+                session.scalar(select(func.count()).select_from(CuratedTransaction))
+                or 0
+            )
+            dlq_count = (
+                session.scalar(select(func.count()).select_from(DLQRecord)) or 0
+            )
+
+        by_status: dict[str, int] = {s.value: 0 for s in RunStatus}
+        extracted_sum = 0
+        loaded_sum = 0
+        rejected_sum = 0
+        alerts_count = 0
+
+        for r in all_runs:
+            by_status[r.status.value] = by_status.get(r.status.value, 0) + 1
+            extracted_sum += r.records_extracted
+            loaded_sum += r.records_loaded
+            rejected_sum += r.records_rejected
+            if r.alert_triggered:
+                alerts_count += 1
+
+        overall_reject_pct = round(
+            (rejected_sum / max(extracted_sum, 1)) * 100.0, 2
+        )
+        latest = all_runs[0] if all_runs else None
+
+        return MetricsSummaryResponse(
+            total_runs=len(all_runs),
+            runs_by_status=by_status,
+            total_records_extracted=extracted_sum,
+            total_records_loaded=loaded_sum,
+            total_records_rejected=rejected_sum,
+            overall_reject_rate_pct=overall_reject_pct,
+            curated_unique_transactions=int(curated_count),
+            total_dlq_records=int(dlq_count),
+            alerts_triggered_count=alerts_count,
+            latest_run_id=latest.run_id if latest else None,
+            latest_run_status=latest.status.value if latest else None,
         )
 
     @application.post(

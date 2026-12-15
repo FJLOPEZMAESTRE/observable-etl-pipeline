@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class PipelineSettings(BaseSettings):
-    """Typed operational configuration for connectors, quality gates, DB, and alerting."""
+    """Typed operational configuration for connectors, quality gates, DB, alerts, and scheduler."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -19,7 +20,7 @@ class PipelineSettings(BaseSettings):
 
     # Database
     database_url: str = Field(
-        default="postgresql+psycopg://etl_admin:etl_secure_pwd_2026@localhost:5433/observable_etl",
+        default="postgresql+psycopg://etl_user:changeme_local_only@localhost:5433/observable_etl",
         alias="DATABASE_URL",
     )
 
@@ -70,15 +71,27 @@ class PipelineSettings(BaseSettings):
         alias="ALERT_WEBHOOK_TIMEOUT_SECONDS",
     )
 
-    # Exports, Logging & Scheduler
+    # Exports & Structured Logging
     export_dir: Path = Field(default=Path("exports/curated"), alias="EXPORT_DIR")
     export_parquet_enabled: bool = Field(default=True, alias="EXPORT_PARQUET_ENABLED")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_json_format: bool = Field(default=True, alias="LOG_JSON_FORMAT")
+
+    # Recurring Scheduler / Orchestration (Phase 3)
+    schedule_enabled: bool = Field(default=False, alias="SCHEDULE_ENABLED")
+    schedule_cron: str = Field(default="", alias="SCHEDULE_CRON")
     schedule_interval_seconds: int = Field(
         default=0,
         ge=0,
         alias="SCHEDULE_INTERVAL_SECONDS",
+    )
+    schedule_source: Literal["csv", "rest_api"] = Field(
+        default="rest_api",
+        alias="SCHEDULE_SOURCE",
+    )
+    schedule_file_path: str = Field(
+        default="sample_data/orders_batch_01.csv",
+        alias="SCHEDULE_FILE_PATH",
     )
 
 

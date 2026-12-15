@@ -1,18 +1,48 @@
+# ==============================================================================
+# OBSERVABLE ETL PIPELINE — GITIGNORE
+# Preserves `.env.example` and `sample_data/` while excluding secrets, caches,
+# local virtual environments, temporary SQLite files, and runtime exports.
+# ==============================================================================
+
+# Secrets & Environment files
 .env
-.env.local
+.env.*
+!.env.example
+
+# Python bytecode & packaging
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# Testing, Linting & Typecheck Caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+coverage.xml
 htmlcov/
+
+# Local Databases, Runtime Exports & Logs
 exports/
 *.db
+*.sqlite
 *.sqlite3
-.venv/
-venv/
+*.sqlite3-journal
+*.log
+tmp/
+temp/
+
+# IDEs & OS Metadata
 .vscode/
 .idea/
+*.swp
 .DS_Store
 Thumbs.db
